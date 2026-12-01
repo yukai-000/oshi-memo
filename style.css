@@ -1236,8 +1236,14 @@ dialog label.ev-allday { margin: 0 0 12px; }
 /* 記録の画像 (ダイアログ: 見出し・プレビュー・ボタン) */
 .dr-image { margin-bottom: 14px; }
 .dr-image-label { display: block; margin-bottom: 6px; font-family: var(--hand); font-size: 14px; color: var(--muted); }
-#dr-preview { display: block; max-width: 100%; max-height: 180px; margin: 0 0 8px; border-radius: 8px; border: 1px solid var(--line); }
-#dr-preview[hidden] { display: none; }
+/* 記録の画像のプレビュー (4 枚まで横に並べる。右上の ✕ で 1 枚ずつ外せる) */
+.dr-previews { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
+.dr-previews:empty { display: none; }
+.dr-pv { position: relative; }
+.dr-pv img { display: block; width: 84px; height: 84px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); background: var(--line); }
+.dr-pv-del { position: absolute; top: -8px; right: -8px; width: 24px; height: 24px; padding: 0; border-radius: 50%; font-size: 12px; line-height: 1; background: var(--sheet); }
+#dr-image-pick[hidden] { display: none; }
+.rec-thumbs { display: inline-flex; gap: 4px; flex-wrap: wrap; align-self: center; }
 .dr-image-btns { display: flex; flex-wrap: wrap; gap: 8px; }
 .dr-image .hint { margin: 6px 0 0; }
 
@@ -1275,3 +1281,8 @@ dialog label.ev-allday { margin: 0 0 12px; }
 .thumb-ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .9; transform: rotate(3deg) scale(1.05) !important; box-shadow: 0 12px 28px var(--shadow) !important; }
 .thumb-ghost .del { display: none; }
 body.thumb-sorting, body.thumb-sorting * { cursor: grabbing !important; user-select: none; }
+/* スマホでは、記録の画像を文字の下の行に並べる (文字が細く折り返さないように) */
+@media (max-width: 600px) {
+  .oshi-drawings .cal-li { flex-wrap: wrap; }
+  .oshi-drawings .rec-thumbs { order: 3; width: 100%; padding-left: 34px; }
+}

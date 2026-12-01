@@ -94,6 +94,13 @@ function fail(e) {
 // id は前のお知らせより大きい数字にすること (見たかどうかの判定に使う)。
 const NEWS = [
   {
+    id: 12,
+    date: "2026/12/01",
+    items: [
+      "記録に画像を4枚まで付けられるようになりました。まとめて選ぶこともでき、右上の ✕ で1枚ずつ外せます。",
+    ],
+  },
+  {
     id: 11,
     date: "2026/12/01",
     items: [
@@ -276,6 +283,9 @@ async function loadImages() {
 }
 
 // 画像の並び順: 並べ替えで付けた order の小さい順。order が無い画像 (前からある画像) は追加した順
+// 新しい画像の順番の数字 (今の時刻。同じミリ秒に何枚か追加しても、追加した順になるよう少しずつ足す)
+let orderSeq = 0;
+const nextOrder = () => Date.now() + (orderSeq++ % 1000) / 1000;
 const imageOrderKey = (img) => (typeof img.order === "number" ? img.order : img.createdAt || 0);
 function sortImages(list) {
   return list.sort((a, b) => imageOrderKey(a) - imageOrderKey(b) || (a.createdAt || 0) - (b.createdAt || 0));
@@ -1275,7 +1285,7 @@ async function upload(fileList, url = "") {
       const base = file.name && file.name !== "image.png" ? file.name.replace(/\.[^.]+$/, "") : `paste_${Date.now()}`;
       await store.addImage({
         id: newId(), vtuberId: v.id, folder, name: `${base}.${extOf(file.type)}`, type: file.type,
-        thumb, width, height, createdAt: Date.now(), order: Date.now(), ...(url ? { url } : {}), // order: 最後 (右端) に入れる
+        thumb, width, height, createdAt: Date.now(), order: nextOrder(), ...(url ? { url } : {}), // order: 最後 (右端) に入れる
       }, file);
       done++;
     }
@@ -2264,14 +2274,18 @@ attachOshiPicker($("#dr-vtuber"));
 // 記録 (推しごとに、イラストや小説などの「投稿日・投稿のリンク・メモ」を残す)
 // ------------------------------------------------------------
 // 記録の一覧を正しい形のものだけにして、新しい順に並べる
+//  (画像は imageIds に最大 4 枚。前の形 (imageId に 1 枚) の記録も読めるようにする)
+const RECORD_MAX_IMAGES = 4;
+const isId = (x) => typeof x === "string" && /^[A-Za-z0-9]{1,40}$/.test(x);
 function drawingsOf(v) {
   return (Array.isArray(v.drawings) ? v.drawings : [])
-    .filter((d) => d && typeof d.id === "string" && /^[A-Za-z0-9]{1,40}$/.test(d.id) && isYmd(d.date))
+    .filter((d) => d && isId(d.id) && isYmd(d.date))
     .map((d) => ({
       id: d.id, date: d.date,
       url: typeof d.url === "string" && d.url.length <= 2000 && safeUrl(d.url) ? d.url : "",
       memo: typeof d.memo === "string" ? d.memo.slice(0, 200) : "",
-      imageId: typeof d.imageId === "string" && /^[A-Za-z0-9]{1,40}$/.test(d.imageId) ? d.imageId : "", // 付けた画像 (「記録」フォルダの画像)
+      // 付けた画像 (「記録」フォルダの画像の ID。重なりや壊れた値は捨てる)
+      imageIds: [...new Set((Array.isArray(d.imageIds) ? d.imageIds : [d.imageId]).filter(isId))].slice(0, RECORD_MAX_IMAGES),
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
 }
@@ -2293,63 +2307,60 @@ function openDrawingDialog(v, d, date) {
   $("#dr-url").value = d ? d.url : "";
   $("#dr-memo").value = d ? d.memo : "";
   $("#dr-delete").hidden = !d;
-  // 画像: 選んだファイル (file) と「画像を外す」(clear) は保存するまで覚えておく
-  state.editingDrawing.file = null;
-  state.editingDrawing.clear = false;
-  state.editingDrawing.imageId = d ? d.imageId : "";
+  // 画像: items = 並んでいる画像 ({id} は前から付いている画像、{file} は新しく選んだ画像)。
+  //       removed = 外した前からの画像 (保存したときに消す)。どちらも保存するまでは覚えておくだけ
+  state.editingDrawing.items = (d ? d.imageIds : []).map((id) => ({ id }));
+  state.editingDrawing.removed = [];
   $("#dr-file").value = "";
-  showDrawingImage();
+  showDrawingImages();
   checkDrawingForm();
   $("#dlg-drawing").returnValue = "";
   $("#dlg-drawing").showModal();
 }
 // 記録の画像の小さい表示 (推しのページの「記録」欄用。押すと拡大。「記録」フォルダから消されていたら出さない)
 function recThumbHtml(d) {
-  const img = d.imageId && state.images.find((i) => i.id === d.imageId);
-  return img ? `<img class="rec-thumb" src="${thumbUrl(img)}" data-open="${img.id}" alt="" title="押すと大きく表示">` : "";
+  const imgs = d.imageIds.map((id) => state.images.find((i) => i.id === id)).filter(Boolean);
+  return imgs.length ? `<span class="rec-thumbs">` +
+    imgs.map((img) => `<img class="rec-thumb" src="${thumbUrl(img)}" data-open="${img.id}" alt="" title="押すと大きく表示">`).join("") + `</span>` : "";
 }
 
-// ダイアログの画像のプレビュー (新しく選んだ画像 → 前から付いている画像 → なし の順)
-function showDrawingImage() {
-  const ed = state.editingDrawing, pv = $("#dr-preview");
-  if (pv.dataset.url) { URL.revokeObjectURL(pv.dataset.url); delete pv.dataset.url; }
-  pv.hidden = true;
-  pv.removeAttribute("src");
-  // ボタン: 画像があるときは「画像を変える」「画像を外す」、無いときは「画像を選ぶ」だけ
-  const setHas = (has) => {
-    $("#dr-image-clear").hidden = !has;
-    $("#dr-image-pick").textContent = has ? "画像を変える" : "画像を選ぶ";
-  };
-  setHas(!!ed.file);
-  if (ed.file) {
-    pv.dataset.url = URL.createObjectURL(ed.file);
-    pv.src = pv.dataset.url;
-    pv.hidden = false;
-  } else if (!ed.clear && ed.imageId) {
-    // 前から付いている画像 (「記録」フォルダから消されていたら、画像なしとして扱う)
-    store.getImage(ed.imageId).then((img) => {
-      if (!img || state.editingDrawing !== ed || ed.file || ed.clear) return;
-      pv.src = thumbUrl(img);
-      pv.hidden = false;
-      setHas(true);
+// ダイアログの画像のプレビュー (1 枚ずつ ✕ で外せる)
+function showDrawingImages() {
+  const ed = state.editingDrawing, box = $("#dr-previews");
+  box.querySelectorAll("img[data-blob]").forEach((i) => URL.revokeObjectURL(i.src));
+  box.innerHTML = ed.items.map((it, i) =>
+    `<div class="dr-pv"><img ${it.file ? `src="${URL.createObjectURL(it.file)}" data-blob="1"` : `data-pv-id="${it.id}"`} alt="">` +
+    `<button type="button" class="dr-pv-del" data-pv-del="${i}" title="この画像を外す" aria-label="この画像を外す">✕</button></div>`).join("");
+  // 前から付いている画像は、あとからサムネイルを入れる (「記録」フォルダから消されていたら、一覧からも外す)
+  box.querySelectorAll("img[data-pv-id]").forEach((el) => {
+    getImageMeta(el.dataset.pvId).then((img) => {
+      if (state.editingDrawing !== ed || !el.isConnected) return;
+      if (img) return (el.src = thumbUrl(img));
+      ed.items = ed.items.filter((it) => it.id !== el.dataset.pvId);
+      showDrawingImages();
     }).catch(() => {});
-  }
+  });
+  box.querySelectorAll("[data-pv-del]").forEach((b) => (b.onclick = () => {
+    const [it] = ed.items.splice(+b.dataset.pvDel, 1);
+    if (it && it.id) ed.removed.push(it.id);
+    showDrawingImages();
+  }));
+  // ボタン: あと何枚選べるか。上限まで付いたら隠す
+  const left = RECORD_MAX_IMAGES - ed.items.length;
+  $("#dr-image-pick").hidden = left <= 0;
+  $("#dr-image-pick").textContent = ed.items.length ? `＋ 画像を追加 (あと ${left} 枚)` : "画像を選ぶ";
 }
 $("#dr-image-pick").onclick = () => $("#dr-file").click();
 $("#dr-file").addEventListener("change", () => {
-  const f = $("#dr-file").files[0];
-  if (!f) return;
-  if (!f.type.startsWith("image/")) return toast("画像のファイルを選んでください");
-  state.editingDrawing.file = f;
-  state.editingDrawing.clear = false;
-  showDrawingImage();
-});
-$("#dr-image-clear").onclick = () => {
-  state.editingDrawing.file = null;
-  state.editingDrawing.clear = true;
+  const ed = state.editingDrawing;
+  const files = [...$("#dr-file").files].filter((f) => f.type.startsWith("image/"));
   $("#dr-file").value = "";
-  showDrawingImage();
-};
+  if (!files.length) return toast("画像のファイルを選んでください");
+  const left = RECORD_MAX_IMAGES - ed.items.length;
+  if (files.length > left) toast(`画像は ${RECORD_MAX_IMAGES} 枚までです。最初の ${left} 枚を入れました`);
+  ed.items.push(...files.slice(0, left).map((file) => ({ file })));
+  showDrawingImages();
+});
 
 // リンクは http:// か https:// で始まるものだけ
 function checkDrawingForm() {
@@ -2377,35 +2388,37 @@ $("#dlg-drawing").addEventListener("close", async () => {
   if (!state.editingDrawing.vid) state.lastEventVtuber = vid;
   // カレンダーを見ているときは、保存した日を選んだ状態にする
   if (state.view === "calendar") { const t = fromYmd($("#dr-date").value); state.cal = { y: t.getFullYear(), m: t.getMonth() + 1, sel: ymd(t) }; }
-  const d = { id: id || newId(), date: $("#dr-date").value, url: $("#dr-url").value.trim(), memo: $("#dr-memo").value.trim().slice(0, 200), imageId: ed.imageId || "" };
-  // 画像を変えた・外したときは、前の画像を消す
-  const drop = (ed.file || ed.clear) && d.imageId ? [d.imageId] : [];
-  if (ed.file || ed.clear) d.imageId = "";
+  const d = { id: id || newId(), date: $("#dr-date").value, url: $("#dr-url").value.trim(), memo: $("#dr-memo").value.trim().slice(0, 200), imageIds: [] };
+  // 新しく選んだ画像は、その推しの「記録」フォルダに 1 枚ずつ保存する (並べた順のまま)
+  const added = [];
   try {
-    // 新しい画像は、その推しの「記録」フォルダに保存する
-    if (ed.file) {
-      toast("画像を保存中…");
-      d.imageId = await addRecordImage(v, ed.file, `${d.date.replace(/-/g, "/")}${d.memo ? " " + d.memo : ""}`, d.url);
+    const news = ed.items.filter((it) => it.file);
+    for (const [n, it] of news.entries()) {
+      toast(`画像を保存中… (${n + 1}/${news.length})`);
+      it.id = await addRecordImage(v, it.file, `${d.date.replace(/-/g, "/")}${d.memo ? " " + d.memo : ""}`, d.url);
+      added.push(it.id);
     }
   } catch (e) {
+    if (added.length) deleteRecordImages(added); // 途中まで保存した画像は片付ける
     return fail(e); // 画像を保存できなかったときは、記録も保存しない
   }
-  // 記録のリンクを変えたときは、付けている画像のリンクも同じにする
+  d.imageIds = ed.items.map((it) => it.id).filter(Boolean);
+  // 記録のリンクを変えたときは、前から付いている画像のリンクも同じにする
   const before = id && drawingsOf(v).find((x) => x.id === id);
-  const urlChanged = !ed.file && d.imageId && before && before.url !== d.url;
+  const kept = ed.items.filter((it) => !it.file).map((it) => it.id);
   saveDrawings(vid, [...drawingsOf(v).filter((x) => x.id !== d.id), d]);
-  if (drop.length) deleteRecordImages(drop);
-  if (urlChanged) setRecordImageUrl(d.imageId, d.url);
+  if (ed.removed.length) deleteRecordImages(ed.removed); // 外した画像は消す
+  if (before && before.url !== d.url) kept.forEach((imgId) => setRecordImageUrl(imgId, d.url));
   toast(id ? "記録を保存しました" : "記録を追加しました");
 });
 $("#dr-delete").onclick = async () => {
   const { vid, id } = state.editingDrawing || {};
   $("#dlg-drawing").close("cancel");
   const v = state.vtubers.find((x) => x.id === vid);
-  const imageId = v && (drawingsOf(v).find((x) => x.id === id) || {}).imageId;
-  if (!(await askConfirm({ title: "この記録を削除しますか？", body: imageId ? "付けた画像も一緒に削除されます。元に戻せません。" : "元に戻せません。", ok: "削除する", danger: true }))) return;
+  const imageIds = (v && (drawingsOf(v).find((x) => x.id === id) || {}).imageIds) || [];
+  if (!(await askConfirm({ title: "この記録を削除しますか？", body: imageIds.length ? "付けた画像も一緒に削除されます。元に戻せません。" : "元に戻せません。", ok: "削除する", danger: true }))) return;
   if (v) saveDrawings(vid, drawingsOf(v).filter((x) => x.id !== id));
-  if (imageId) deleteRecordImages([imageId]); // 付けた画像も一緒に消す
+  if (imageIds.length) deleteRecordImages(imageIds); // 付けた画像も一緒に消す
   toast("記録を削除しました");
 };
 
@@ -2806,7 +2819,7 @@ async function addRecordImage(v, file, memo, url) {
   try {
     await store.addImage({
       id, vtuberId: v.id, folder: RECORD_FOLDER, name: `${base}.${extOf(file.type)}`, type: file.type,
-      thumb, width, height, createdAt: Date.now(), order: Date.now(), memo, ...(url ? { url } : {}),
+      thumb, width, height, createdAt: Date.now(), order: nextOrder(), memo, ...(url ? { url } : {}),
     }, file);
   } catch (e) {
     if (e && e.name === "QuotaExceededError") throw new Error("端末の空き容量が足りません");
@@ -2814,6 +2827,8 @@ async function addRecordImage(v, file, memo, url) {
   }
   return id;
 }
+// 画像 1 枚の情報 (サムネイル付き) を読む。無ければ null/undefined
+const getImageMeta = (id) => store.getImage(id);
 // 記録の画像のリンクを変える (記録のリンクを変えたとき)
 function setRecordImageUrl(id, url) {
   store.updateImages([id], { url }).then(reload).catch(fail);

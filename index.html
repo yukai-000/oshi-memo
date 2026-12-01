@@ -20,7 +20,7 @@
   <script src="theme.js?v=20261019-1"></script>
   <!-- ?v=… は「バージョン番号」。アプリを更新したら数字を変えると、
        スマホなどに残っている古いファイルではなく、新しいファイルが必ず読み込まれる -->
-  <link rel="stylesheet" href="style.css?v=20261201-1">
+  <link rel="stylesheet" href="style.css?v=20261201-3">
 </head>
 <body>
   <!-- 読み込み中の表示 -->
@@ -152,16 +152,15 @@
         <label id="dr-vtuber-row" hidden>推し<span class="req" aria-hidden="true">＊</span><select id="dr-vtuber"></select></label>
         <label>投稿日<span class="req" aria-hidden="true">＊</span><input id="dr-date" type="date" required></label>
         <label>リンク<input id="dr-url" type="url" maxlength="2000" placeholder="Xの投稿リンクなど" autocomplete="off" spellcheck="false"></label>
-        <!-- 画像 (1 枚。推しのページの「記録」フォルダにも入る) -->
+        <!-- 画像 (4 枚まで。推しのページの「記録」フォルダにも入る) -->
         <div class="dr-image">
           <span class="dr-image-label">画像</span>
-          <img id="dr-preview" alt="" hidden>
+          <div id="dr-previews" class="dr-previews"></div>
           <div class="dr-image-btns">
             <button type="button" id="dr-image-pick">画像を選ぶ</button>
-            <button type="button" id="dr-image-clear" hidden>画像を外す</button>
-            <input id="dr-file" type="file" accept="image/*" hidden>
+            <input id="dr-file" type="file" accept="image/*" multiple hidden>
           </div>
-          <p class="hint">推しのページの「記録」フォルダにも入ります</p>
+          <p class="hint">4 枚まで選べます。推しのページの「記録」フォルダにも入ります</p>
         </div>
         <label>メモ<input id="dr-memo" type="text" maxlength="200" placeholder="例: 誕生日のお祝いイラスト" autocomplete="off"></label>
       </div>
@@ -298,6 +297,6 @@
   <!-- type="module" にすると import が使える -->
   <!-- zip の書き出し・読み込み用ライブラリ (JSZip, MIT ライセンス) -->
   <script src="lib/jszip.min.js"></script>
-  <script type="module" src="app.js?v=20261201-2"></script>
+  <script type="module" src="app.js?v=20261201-4"></script>
 </body>
 </html>
