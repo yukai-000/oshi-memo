@@ -124,6 +124,13 @@ export async function updateImages(ids, patch) {
   await write(["images"], ({ images }) => metas.filter(Boolean).forEach((m) => images.put({ ...m, ...patch })));
 }
 
+// 画像の並び順をまとめて書き換える (orders: {画像ID: 順番の数字})
+export async function setImageOrders(orders) {
+  const ids = Object.keys(orders);
+  const metas = await Promise.all(ids.map((id) => read("images", (s) => s.get(id))));
+  await write(["images"], ({ images }) => metas.filter(Boolean).forEach((m) => images.put({ ...m, order: orders[m.id] })));
+}
+
 export const deleteImages = (ids) =>
   write(["images", "imageData"], ({ images, imageData }) => ids.forEach((i) => { images.delete(i); imageData.delete(i); }));
 

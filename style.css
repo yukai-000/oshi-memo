@@ -1268,3 +1268,10 @@ dialog label.ev-allday { margin: 0 0 12px; }
 .oshi-pick-list .cal-avatar { width: 26px; height: 26px; flex-shrink: 0; }
 .oshi-pick-name { font-weight: 600; }
 .oshi-pick-kana { color: var(--muted); font-size: 12px; }
+
+/* 画像の並べ替え (ドラッグ) */
+.thumb img { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } /* スマホの長押しメニューを出さない */
+.thumb.thumb-dragging { opacity: .3; }
+.thumb-ghost { position: fixed; z-index: 50; pointer-events: none; opacity: .9; transform: rotate(3deg) scale(1.05) !important; box-shadow: 0 12px 28px var(--shadow) !important; }
+.thumb-ghost .del { display: none; }
+body.thumb-sorting, body.thumb-sorting * { cursor: grabbing !important; user-select: none; }

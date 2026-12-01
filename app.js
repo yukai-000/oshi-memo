@@ -5,7 +5,7 @@
 // サーバーやログインは使いません。保存の処理は store.js にまとめています。
 // ============================================================
 
-import * as store from "./store.js?v=20261020-1"; // ?v= は更新時に変えるバージョン番号
+import * as store from "./store.js?v=20261201-1"; // ?v= は更新時に変えるバージョン番号
 
 // 初回の色の項目 (これも自由に追加・削除・編集できる)
 const DEFAULT_COLOR_FIELDS = [
@@ -93,6 +93,14 @@ function fail(e) {
 // 新しいお知らせは、この一覧の「一番上」に足していく。
 // id は前のお知らせより大きい数字にすること (見たかどうかの判定に使う)。
 const NEWS = [
+  {
+    id: 11,
+    date: "2026/12/01",
+    items: [
+      "画像の並び順を変えられるようになりました。画像をドラッグする（スマホは少し長押ししてから動かす）と、好きな順番に並べ替えられます。",
+      "あとから追加した画像は、一番最後（右端）に入るようになりました。今まで保存していた画像は、追加した順（古いものが左）に並び替わります。",
+    ],
+  },
   {
     id: 10,
     date: "2026/10/21",
@@ -264,7 +272,20 @@ async function loadImages() {
   const list = await store.listImages(id);
   // 読み込み中に別の Vtuber に切り替えていたら、古い結果は使わない
   if (state.selectedId !== id) return;
-  state.images = list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); // 新しく追加した画像が先頭
+  state.images = sortImages(list); // 並べ替えた順 (あとから追加した画像は最後)
+}
+
+// 画像の並び順: 並べ替えで付けた order の小さい順。order が無い画像 (前からある画像) は追加した順
+const imageOrderKey = (img) => (typeof img.order === "number" ? img.order : img.createdAt || 0);
+function sortImages(list) {
+  return list.sort((a, b) => imageOrderKey(a) - imageOrderKey(b) || (a.createdAt || 0) - (b.createdAt || 0));
+}
+// 並べ替えた順番を保存する (公開版: この端末の中に保存)
+function saveImageOrder(ids) {
+  const orders = Object.fromEntries(ids.map((id, i) => [id, i]));
+  state.images.forEach((img) => { if (img.id in orders) img.order = orders[img.id]; });
+  sortImages(state.images);
+  store.setImageOrders(orders).then(reload).catch(fail);
 }
 
 // 何かを保存したあとに呼ぶ: 読み直して描き直す
@@ -825,7 +846,7 @@ function renderDetail() {
   let imagesHtml = `<p class="empty">フォルダを選ぶか、「＋ フォルダ」で作ってください。</p>`;
   if (state.folder) {
     const thumbs = state.images.filter((i) => i.folder === state.folder).map((img) =>
-      `<div class="thumb"><img src="${thumbUrl(img)}" data-open="${img.id}" alt="${esc(img.name)}" title="${esc(img.name)}">` +
+      `<div class="thumb" data-thumb="${img.id}"><img src="${thumbUrl(img)}" data-open="${img.id}" alt="${esc(img.name)}" title="${esc(img.name)}" draggable="false">` +
       (img.memo ? `<p class="memo">${esc(img.memo)}</p>` : "") +
       `<button class="del" data-del="${img.id}" title="削除">✕</button></div>`
     ).join("");
@@ -941,7 +962,13 @@ function bindDetailEvents(v) {
   $("#btn-delete-folder").onclick = () => deleteFolder(v).catch(fail);
 
   // 画像を押すと拡大表示
-  document.querySelectorAll("[data-open]").forEach((img) => (img.onclick = () => openLightbox(img.dataset.open).catch(fail)));
+  document.querySelectorAll("[data-open]").forEach((img) => (img.onclick = () => { if (!thumbDrag.justDropped) openLightbox(img.dataset.open).catch(fail); }));
+  // 画像をドラッグして並べ替え (スマホは長押ししてから動かす)
+  document.querySelectorAll("[data-thumb]").forEach((el) => {
+    el.addEventListener("pointerdown", (e) => startThumbDrag(e, el));
+    // スマホの長押しで出るメニュー (画像を保存 など) は、並べ替えのじゃまになるので出さない
+    el.addEventListener("contextmenu", (e) => { if (thumbDrag.timer || thumbDrag.active) e.preventDefault(); });
+  });
   // 画像の削除
   document.querySelectorAll("[data-del]").forEach((b) => (b.onclick = () => deleteImage(b.dataset.del).catch(fail)));
 }
@@ -1248,7 +1275,7 @@ async function upload(fileList, url = "") {
       const base = file.name && file.name !== "image.png" ? file.name.replace(/\.[^.]+$/, "") : `paste_${Date.now()}`;
       await store.addImage({
         id: newId(), vtuberId: v.id, folder, name: `${base}.${extOf(file.type)}`, type: file.type,
-        thumb, width, height, createdAt: Date.now(), ...(url ? { url } : {}),
+        thumb, width, height, createdAt: Date.now(), order: Date.now(), ...(url ? { url } : {}), // order: 最後 (右端) に入れる
       }, file);
       done++;
     }
@@ -1282,6 +1309,119 @@ async function deleteImage(id) {
   await store.deleteImages([id]);
   await reload();
 }
+
+// ------------------------------------------------------------
+// 画像の並べ替え (ドラッグ)
+//  - PC: マウスでつかんで動かす (少し動かすと始まる。動かさずに離すと今までどおり拡大表示)
+//  - スマホ: 長押し (0.35 秒) してから動かす (すぐ動かすと、今までどおり画面のスクロール)
+//  - 動かしている間は、元の画像を薄くして、離したときに入る場所へ移していく
+// ------------------------------------------------------------
+const thumbDrag = { el: null, ghost: null, startX: 0, startY: 0, timer: null, active: false, pointerId: null, justDropped: false, scrollTimer: null, lastX: 0, lastY: 0 };
+function startThumbDrag(e, el) {
+  if (e.button !== 0 || e.target.closest(".del")) return; // 左クリック (または指) だけ。✕ ボタンは除く
+  const d = thumbDrag;
+  cancelThumbDrag();
+  Object.assign(d, { el, startX: e.clientX, startY: e.clientY, lastX: e.clientX, lastY: e.clientY, pointerId: e.pointerId, active: false });
+  // 指のときは長押しで始める
+  if (e.pointerType !== "mouse") d.timer = setTimeout(() => beginThumbDrag(), 350);
+  document.addEventListener("pointermove", moveThumbDrag);
+  document.addEventListener("pointerup", endThumbDrag);
+  document.addEventListener("pointercancel", cancelThumbDrag);
+}
+function beginThumbDrag() {
+  const d = thumbDrag;
+  d.timer = null;
+  if (!d.el) return;
+  d.active = true;
+  const r = d.el.getBoundingClientRect();
+  // 指やマウスについてくる半透明のコピー
+  d.ghost = d.el.cloneNode(true);
+  d.ghost.classList.add("thumb-ghost");
+  Object.assign(d.ghost.style, { width: r.width + "px", left: r.left + "px", top: r.top + "px" });
+  d.ghost.dataset.dx = d.lastX - r.left;
+  d.ghost.dataset.dy = d.lastY - r.top;
+  document.body.appendChild(d.ghost);
+  d.el.classList.add("thumb-dragging");
+  document.body.classList.add("thumb-sorting");
+  if (navigator.vibrate) navigator.vibrate(15); // 長押しで持ち上がったことを、ぶるっと知らせる (対応している端末だけ)
+  // 画面の端に近づいたら自動でスクロール
+  d.scrollTimer = setInterval(() => {
+    const edge = 70, y = d.lastY;
+    if (y < edge) window.scrollBy(0, -12);
+    else if (y > innerHeight - edge) window.scrollBy(0, 12);
+    else return;
+    placeThumb();
+  }, 16);
+  moveGhost();
+}
+// 動かしている途中 (始まる前に指が動いたらスクロールなので取りやめ)
+function moveThumbDrag(e) {
+  const d = thumbDrag;
+  if (e.pointerId !== d.pointerId) return;
+  d.lastX = e.clientX; d.lastY = e.clientY;
+  const moved = Math.hypot(e.clientX - d.startX, e.clientY - d.startY);
+  if (!d.active) {
+    if (e.pointerType === "mouse" && moved > 6) beginThumbDrag();
+    else if (e.pointerType !== "mouse" && moved > 10) return cancelThumbDrag();
+    if (!d.active) return;
+  }
+  e.preventDefault();
+  moveGhost();
+  placeThumb();
+}
+function moveGhost() {
+  const g = thumbDrag.ghost;
+  if (g) Object.assign(g.style, { left: thumbDrag.lastX - g.dataset.dx + "px", top: thumbDrag.lastY - g.dataset.dy + "px" });
+}
+// 指の位置に一番近い画像の前 (左半分なら) か後ろ (右半分なら) に、動かしている画像を入れる
+function placeThumb() {
+  const d = thumbDrag, grid = d.el && d.el.parentElement;
+  if (!grid) return;
+  // 指が、動かしている画像の今の場所に重なっているあいだは動かさない (行ったり来たりしないように)
+  const own = d.el.getBoundingClientRect();
+  if (d.lastX >= own.left && d.lastX <= own.right && d.lastY >= own.top && d.lastY <= own.bottom) return;
+  let best = null, bestDist = Infinity;
+  for (const t of grid.querySelectorAll("[data-thumb]")) {
+    if (t === d.el) continue;
+    const r = t.getBoundingClientRect();
+    const dist = Math.hypot(d.lastX - (r.left + r.width / 2), d.lastY - (r.top + r.height / 2));
+    if (dist < bestDist) { bestDist = dist; best = { t, r }; }
+  }
+  if (!best) return;
+  const after = d.lastX > best.r.left + best.r.width / 2;
+  const ref = after ? best.t.nextElementSibling : best.t;
+  if (ref !== d.el) grid.insertBefore(d.el, ref); // (ref が無いときは一番最後へ)
+}
+// 離したとき: 並びが変わっていれば保存
+function endThumbDrag(e) {
+  const d = thumbDrag;
+  if (e.pointerId !== d.pointerId) return;
+  const was = d.active, grid = d.el && d.el.parentElement;
+  const before = state.images.filter((i) => i.folder === state.folder).map((i) => i.id).join();
+  const ids = grid ? [...grid.querySelectorAll("[data-thumb]")].map((t) => t.dataset.thumb) : [];
+  cancelThumbDrag();
+  if (!was) return;
+  // 離した直後の「クリック」で拡大表示が開かないようにする
+  d.justDropped = true;
+  setTimeout(() => (d.justDropped = false), 0);
+  if (ids.join() !== before) {
+    saveImageOrder(ids);
+    toast("並び順を保存しました");
+  }
+}
+function cancelThumbDrag() {
+  const d = thumbDrag;
+  clearTimeout(d.timer); clearInterval(d.scrollTimer);
+  if (d.ghost) d.ghost.remove();
+  if (d.el) d.el.classList.remove("thumb-dragging");
+  document.body.classList.remove("thumb-sorting");
+  Object.assign(d, { el: null, ghost: null, timer: null, scrollTimer: null, active: false, pointerId: null });
+  document.removeEventListener("pointermove", moveThumbDrag);
+  document.removeEventListener("pointerup", endThumbDrag);
+  document.removeEventListener("pointercancel", cancelThumbDrag);
+}
+// 長押しで動かしている間は、指を動かしても画面がスクロールしないようにする
+document.addEventListener("touchmove", (e) => { if (thumbDrag.active) e.preventDefault(); }, { passive: false });
 
 // ------------------------------------------------------------
 // 拡大表示 (お絵描き用の確認機能・スポイト・ひとことメモ付き)
@@ -2666,7 +2806,7 @@ async function addRecordImage(v, file, memo, url) {
   try {
     await store.addImage({
       id, vtuberId: v.id, folder: RECORD_FOLDER, name: `${base}.${extOf(file.type)}`, type: file.type,
-      thumb, width, height, createdAt: Date.now(), memo, ...(url ? { url } : {}),
+      thumb, width, height, createdAt: Date.now(), order: Date.now(), memo, ...(url ? { url } : {}),
     }, file);
   } catch (e) {
     if (e && e.name === "QuotaExceededError") throw new Error("端末の空き容量が足りません");
